@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Signal monitor</title><style>
+:root{color-scheme:dark;--accent:#74ecc9;--edge:#283544;--dim:#adbbcd}
+*{box-sizing:border-box}
+body{margin:0;background:#090e15;color:#f6f8fd;font:16px/1.5 system-ui,sans-serif}
+main{max-width:660px;margin:auto;padding:24px 18px 40px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{font-size:20px;letter-spacing:-.5px;margin-bottom:24px}
+small,label{font:600 12px monospace;letter-spacing:1px;color:var(--dim)}
+section{background:#101925;border:1px solid var(--edge);border-radius:20px;padding:20px;margin:14px 0}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,6vw,34px);letter-spacing:-1px;color:var(--accent)}
+h2{font-size:17px}p{font-size:14px;color:var(--dim);margin-top:8px}
+button,select{font:600 15px system-ui;border:0;background:var(--accent);color:#071713;padding:14px;border-radius:12px;cursor:pointer}
+button{width:100%;margin-top:16px}
+select{background:#243445;color:white;padding:9px}
+canvas{width:100%;display:block;border-radius:12px;background:#080d14;margin:18px 0}
+output{font-variant-numeric:tabular-nums}
+li{border-top:1px solid var(--edge);padding:10px 0;color:var(--dim);font-size:14px}
+ul{list-style:none;margin:12px 0 0;padding:0}
+.alert{--accent:#ffbb71}
+
+#setup{background:linear-gradient(135deg,#113333,#101925 85%)}
+#setup h1{margin:10px 0;line-height:1.15}
+input{background:#0a131c;color:white;font:16px system-ui;padding:14px;border:1px solid #435467;border-radius:12px;width:100%;margin-top:14px}
+#demo{background:transparent;color:var(--accent);border:1px solid #47756d}
+a{color:var(--accent)}
+#warning{color:#ffbb71}
+#back{color:#adbbcd;background:#233443}
+[hidden]{display:none!important}
+</style></head><body><main>
+<header><strong>Signal monitor</strong><small>WI-FI ONLY</small></header>
+<section id="setup" hidden>
+<small>PHONE SETUP</small><h1>Watch your Wi-Fi signal</h1>
+<p>Your phone displays readings from a Windows laptop. Keep both devices on the same home Wi-Fi.</p>
+<p>On the laptop, <a href="https://github.com/venktesharma-hue/wifi-signal-monitor/archive/refs/heads/main.zip">download the reader</a>, extract the ZIP and run <b>Start.cmd</b> with Python 3.10+ installed.</p>
+<form id="join" autocomplete="off"><input id="address" aria-label="Private link from the laptop" placeholder="Paste the laptop link" required autocapitalize="none" spellcheck="false" inputmode="url"><p id="warning" role="alert" hidden>Use the full private link printed by Start.cmd.</p>
+<button>Open live monitor →</button></form>
+<button id="demo">Try sample readings</button>
+<p>Sample mode uses generated data. Live mode opens your laptop directly. No readings are sent to GitHub.</p>
+</section>
+<div id="monitor" hidden><section>
+<small id="source">WINDOWS READER</small>
+<h1 id="state" role="status">Connect the laptop</h1>
+<p id="detail">Run Start.cmd on a Windows laptop. Open the link it displays on your phone over the same home Wi-Fi.</p>
+<canvas width="600" height="180" aria-label="Recent signal readings"></canvas>
+<div class="row"><small>CURRENT</small><output id="value">—</output></div>
+<div class="row"><small>BASELINE</small><output id="base">—</output></div>
+<div class="row"><small>ALERT THRESHOLD</small><output id="limit">—</output></div>
+<button id="start" hidden>Recalibrate</button>
+</section>
+<section><div class="row"><label for="setting">SENSITIVITY</label><select id="setting"><option>Balanced</option><option>High</option><option>Low</option></select></div>
+<p>High sensitivity can catch smaller changes and cause more false alarms. A signal change alone cannot confirm movement.</p>
+</section>
+<section><div class="row"><h2>Signal changes</h2><output id="count">0</output></div><ul id="events"></ul></section>
+<button id="back" hidden>Back to setup</button></div></main><script>
+const el=id=>document.getElementById(id)
+const median=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)]
+let demo=false
+let unit, buffer, last, time, timer, baseline, noise, active, direction, calm, total=0
+function reset(){
+ buffer=[];last=null;baseline=null;active=false;direction=calm=0
+ el('base').textContent=el('limit').textContent=el('value').textContent='—'
+ draw()
+}
+function status(title,detail){
+ document.body.className=active?'alert':''
+ el('state').textContent=title
+ el('detail').textContent=detail
+}
+function draw(){
+ const c=document.querySelector('canvas').getContext('2d')
+ c.clearRect(0,0,600,180)
+ c.strokeStyle='#233443'
+ for(let y=30;y<180;y+=30){c.beginPath();c.moveTo(0,y);c.lineTo(600,y);c.stroke()}
+ if(!buffer.length)return
+ const mid=baseline??median(buffer)
+ const scale=76/Math.max(unit==='bars'?2:8,...buffer.map(x=>Math.abs(x-mid)))
+ c.beginPath()
+ buffer.forEach((x,i)=>c.lineTo(595-(buffer.length-1-i)*10,90-(x-mid)*scale))
+ c.lineWidth=3;c.strokeStyle=active?'#ffbb71':'#74ecc9';c.stroke()
+}
+function receive(d){
+ if(!['bars','dBm','%'].includes(d.unit)||!Number.isFinite(d.id)||!Number.isFinite(d.value))throw Error()
+ if(unit!==d.unit||Date.now()-time>7000)reset()
+ if(last===d.id)return
+ unit=d.unit;time=Date.now();last=d.id
+ const v=d.value
+ el('source').textContent=demo?'SIMULATED · SAMPLE DATA':unit==='bars'?'LAPTOP · COARSE BARS':'LAPTOP · WI-FI'
+ el('value').textContent=v+' '+unit
+ buffer.push(v);if(buffer.length>60)buffer.shift()
+ if(buffer.length<15){
+   status('Calibrating '+buffer.length+'/15','Keep the laptop still and the area quiet.')
+   draw();return
+ }
+ if(baseline===null){
+   baseline=median(buffer)
+   noise=median(buffer.map(x=>Math.abs(x-baseline)))
+ }
+ const factor=[1,.65,1.5][el('setting').selectedIndex]
+ const threshold=Math.max(1,Math.round(Math.max({bars:1,dBm:3,'%':6}[unit],4*noise)*factor))
+ el('base').textContent=baseline+' '+unit
+ el('limit').textContent=threshold+' '+({bars:'bar(s)',dBm:'dB','%':'percentage points'}[unit])
+ const sign=Math.abs(v-baseline)>=threshold?Math.sign(v-baseline):0
+ if(!active&&sign&&direction===sign){
+   active=true
+   const item=document.createElement('li')
+   item.textContent=new Date().toLocaleTimeString()+'  ·  '+baseline+' → '+v+' '+unit
+   el('events').prepend(item)
+   if(el('events').children.length>30)el('events').lastChild.remove()
+   el('count').textContent=++total
+ }
+ direction=sign
+ calm=sign?0:calm+1
+ if(calm>=3)active=false
+ if(active)status('Signal change','Possible movement or interference. Recalibrate if the connection has shifted.')
+ else if(new Set(buffer.slice(-15)).size===1)status('Flat signal','The last 15 readings were identical. Movement may be invisible at this resolution.')
+ else status('Monitoring',unit==='bars'?'Coarse readings can miss even large movements.':'Watching for two consecutive changes in the same direction.')
+ draw()
+}
+async function poll(){
+ el('start').disabled=true
+ try{
+   const r=await fetch('signal',{cache:'no-store',signal:AbortSignal.timeout(15000)})
+   if(!r.ok)throw Error()
+   receive(await r.json())
+   timer=setTimeout(poll,1000)
+ }catch{
+   reset();status('No reading','Check the connection and use the latest link from Start.cmd.')
+   el('start').textContent='Retry'
+   el('start').disabled=false
+   return
+ }
+ el('start').disabled=false
+}
+function begin(){
+ clearTimeout(timer);reset()
+ status('Connecting…','Waiting for the first signal reading.')
+ el('start').hidden=false;el('start').disabled=true;el('start').textContent='Recalibrate'
+ poll()
+}
+el('start').onclick=begin
+el('join').onsubmit=e=>{
+ e.preventDefault()
+ try{
+  const u=new URL(el('address').value.trim())
+  if(u.protocol!=='http:'||!u.port||u.username||u.password||u.search||u.hash||
+     !/^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])/.test(u.hostname)||
+     !/^([0-9]+[.]){3}[0-9]+$/.test(u.hostname)||!/^[/][a-f0-9]{12}[/]?$/.test(u.pathname))throw Error()
+  location.assign(u.href)
+ }catch{el('warning').hidden=false}
+}
+el('demo').onclick=()=>{
+ demo=true
+ el('setup').hidden=true
+ el('monitor').hidden=false
+ el('back').hidden=false
+ let id=0
+ const tick=()=>{
+   const value=-55+[0,1,-1,0,1,0,-1,0,1,0,-1,0,1,0,0,-7,-9,-6,0,1,0,0][id%22]
+   receive({value,unit:'dBm',id:++id})
+ }
+ for(let i=0;i<15;i++)tick()
+ setInterval(tick,900)
+}
+el('back').onclick=()=>location.reload()
+el('setting').onchange=()=>{direction=0}
+reset()
+if(location.protocol==='http:'&&/^\/[a-f0-9]{12}\/$/.test(location.pathname)){el("monitor").hidden=false;begin()}else el("setup").hidden=false
+</script></body></html>
+
